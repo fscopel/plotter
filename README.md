@@ -87,7 +87,7 @@ README, screenshot, icon, translation template). Copy that folder into a fork of
 a pull request titled `Plotter: new extension`. A draft description is in
 `spices/PULL_REQUEST.md`.
 
-After changing user-facing strings, regenerate `plotter@fscopel/po/plotter@fscopel.pot`.
+After changing user-facing strings, run `./tools/update-pot.sh` to regenerate the translation template.
 
 ## Development
 The extension folder is symlinked into `~/.local/share/cinnamon/extensions/`.
