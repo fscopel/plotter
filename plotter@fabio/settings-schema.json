@@ -17,6 +17,23 @@
         "default": "<Super><Shift>z",
         "description": "Switch to the next layout"
     },
+    "editor-hotkey": {
+        "type": "keybinding",
+        "default": "<Super><Shift>e",
+        "description": "Open the layout editor"
+    },
+    "edit-current": {
+        "type": "button",
+        "description": "Edit current layout",
+        "callback": "editCurrentLayout",
+        "tooltip": "Opens the visual editor on the monitor under your mouse. Editing a built-in template saves a copy to your layouts."
+    },
+    "create-new": {
+        "type": "button",
+        "description": "Create a new layout",
+        "callback": "createNewLayout",
+        "tooltip": "Opens the visual editor with a single zone to split up."
+    },
     "open-layouts-folder": {
         "type": "button",
         "description": "Open my layouts file",

@@ -10,10 +10,13 @@
 // Zone coordinates are fractions (0..1) of the monitor's work area, so every
 // layout works at any resolution. A user layout with the same id as a
 // template replaces it.
+//
+// The visual layout editor lives in editor.js and saves into the user file.
 
 const { Clutter, Gio, GLib, Meta, St } = imports.gi;
 const Main = imports.ui.main;
 const Settings = imports.ui.settings;
+const Editor = require('./editor');
 
 const POLL_MS = 16;            // pointer/Shift polling interval while dragging
 const PREVIEW_MS = 3000;       // how long the layout preview stays up
@@ -112,7 +115,49 @@ class LayoutStore {
         for (const l of user)
             byId.set(l.id, l);
         this.layouts = [...byId.values()];
+        this._userIds = new Set(user.map(l => l.id));
         this._onChanged();
+    }
+
+    isUserLayout(id) {
+        return !!this._userIds && this._userIds.has(id);
+    }
+
+    // An id based on the name that no existing layout uses yet.
+    uniqueId(name) {
+        const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'layout';
+        let id = base;
+        for (let n = 2; this.layouts.some(l => l.id === id); n++)
+            id = `${base}-${n}`;
+        return id;
+    }
+
+    // Insert or replace (by id) a layout in the user file, then reload.
+    // Throws with a readable message if the file can't be safely updated.
+    saveUserLayout(layout) {
+        let data = { layouts: [] };
+        if (GLib.file_test(USER_FILE, GLib.FileTest.EXISTS)) {
+            try {
+                data = readJson(USER_FILE);
+            } catch (e) {
+                // Never overwrite a file we couldn't parse: it may hold the
+                // user's hand-written layouts with a typo in them.
+                throw new Error('~/.config/plotter/layouts.json has an error, so it wasn\'t ' +
+                                `overwritten. Fix it and save again. (${e.message})`);
+            }
+        }
+        if (!Array.isArray(data.layouts))
+            data.layouts = [];
+        const entry = { id: layout.id, name: layout.name, zones: layout.zones };
+        const i = data.layouts.findIndex(l => l && l.id === layout.id);
+        if (i >= 0)
+            data.layouts[i] = entry;
+        else
+            data.layouts.push(entry);
+
+        GLib.mkdir_with_parents(USER_DIR, 0o755);
+        GLib.file_set_contents(USER_FILE, formatLayoutsFile(data));
+        this.reload();
     }
 
     _load(path, label) {
@@ -152,6 +197,13 @@ class LayoutStore {
             return GLib.SOURCE_REMOVE;
         });
     }
+}
+
+// Pretty JSON with one zone per line, like templates.json.
+function formatLayoutsFile(data) {
+    return JSON.stringify(data, null, 4).replace(
+        /\{\s*"x": ([^,]+),\s*"y": ([^,]+),\s*"w": ([^,]+),\s*"h": ([^\s}]+)\s*\}/g,
+        '{ "x": $1, "y": $2, "w": $3, "h": $4 }') + '\n';
 }
 
 // ---- overlay -------------------------------------------------------------
@@ -286,6 +338,8 @@ class Plotter {
         this._preview = null;      // layout-switch preview
         this._previewId = 0;
         this._hotkeyName = `${metadata.uuid}-cycle`;
+        this._editorHotkeyName = `${metadata.uuid}-editor`;
+        this._editor = null;
     }
 
     enable() {
@@ -294,6 +348,7 @@ class Plotter {
         this.settings.bind('gap', 'gap');
         this.settings.bind('show-numbers', 'showNumbers');
         this.settings.bind('cycle-hotkey', 'cycleHotkey', () => this._bindHotkey());
+        this.settings.bind('editor-hotkey', 'editorHotkey', () => this._bindHotkey());
 
         this._store = new LayoutStore(this._metadata.path, () => this._onLayoutsChanged());
         this._store.start();
@@ -312,6 +367,9 @@ class Plotter {
         this._signalIds.forEach(id => global.display.disconnect(id));
         this._signalIds = [];
         Main.keybindingManager.removeHotKey(this._hotkeyName);
+        Main.keybindingManager.removeHotKey(this._editorHotkeyName);
+        if (this._editor)
+            this._editor.close();
         this._resetDrag();
         this._hidePreview();
         this._store.stop();
@@ -325,6 +383,72 @@ class Plotter {
         } catch (e) {
             Main.notifyError('Plotter: could not open layouts file', e.message);
         }
+    }
+
+    // Called by the settings buttons.
+    editCurrentLayout() {
+        this._openEditor(false);
+    }
+
+    createNewLayout() {
+        this._openEditor(true);
+    }
+
+    // ---- editor ----
+
+    _openEditor(blank) {
+        if (this._editor || this._state !== 'idle')
+            return;
+        const current = this._layout;
+        if (!current && !blank)
+            return;
+        this._hidePreview();
+
+        const source = blank
+            ? { id: null, name: 'New layout', zones: [{ x: 0, y: 0, w: 1, h: 1 }] }
+            : current;
+        const isUser = !blank && this._store.isUserLayout(source.id);
+
+        // Templates are never changed in place: saving one creates a copy.
+        const saveModes = isUser
+            ? [{ label: 'Save', asNew: false }, { label: 'Save as new', asNew: true }]
+            : [{ label: blank ? 'Save' : 'Save as my layout', asNew: true }];
+
+        const [x, y] = global.get_pointer();
+        try {
+            this._editor = new Editor.LayoutEditor({
+                monitorIndex: monitorAt(x, y),
+                layout: {
+                    id: source.id,
+                    name: isUser || blank ? source.name : `${source.name} (custom)`,
+                    zones: source.zones,
+                },
+                saveModes,
+                onSave: (layout, asNew) => this._saveFromEditor(source, layout, asNew),
+                onClose: () => {
+                    this._editor = null;
+                },
+            });
+        } catch (e) {
+            this._editor = null;
+            Main.notifyError('Plotter: could not open the layout editor', e.message);
+        }
+    }
+
+    _saveFromEditor(source, layout, asNew) {
+        const id = asNew ? this._store.uniqueId(layout.name) : source.id;
+        try {
+            this._store.saveUserLayout({ id, name: layout.name, zones: layout.zones });
+        } catch (e) {
+            return e.message;
+        }
+        this.settings.setValue('layout', id);
+        // Show the saved layout once the editor has closed.
+        GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            this._showPreview();
+            return GLib.SOURCE_REMOVE;
+        });
+        return null;
     }
 
     // ---- layouts ----
@@ -348,6 +472,9 @@ class Plotter {
         Main.keybindingManager.removeHotKey(this._hotkeyName);
         Main.keybindingManager.addHotKey(this._hotkeyName, this.cycleHotkey,
             () => this._cycleLayout());
+        Main.keybindingManager.removeHotKey(this._editorHotkeyName);
+        Main.keybindingManager.addHotKey(this._editorHotkeyName, this.editorHotkey,
+            () => this._openEditor(false));
     }
 
     _cycleLayout() {
@@ -363,7 +490,7 @@ class Plotter {
     _showPreview() {
         this._hidePreview();
         const layout = this._layout;
-        if (!layout || this._window)
+        if (!layout || this._window || this._editor)
             return;
         const [x, y] = global.get_pointer();
         const monitorIndex = monitorAt(x, y);

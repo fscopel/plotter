@@ -16,6 +16,26 @@ fight with the zones, and this also keeps Cinnamon's edge tiling out of the way.
 - Pick a layout, the gap size, zone numbers and the hotkey in
   *System Settings → Extensions → Plotter*.
 
+## Layout editor
+Press **Super + Shift + E** (or use *Edit current layout* / *Create a new layout* in the
+settings) to edit layouts visually, on the monitor under the mouse.
+
+| Action | Does |
+|---|---|
+| Click | Split the zone side by side |
+| Shift + click | Split the zone top / bottom |
+| Drag a line | Move a divider; the zones on both sides resize |
+| Ctrl + click | Select / deselect zones |
+| M | Merge the selected zones (they must form a rectangle) |
+| Delete | Remove the selected zones |
+| Ctrl + Z | Undo |
+| H | Hide / show the toolbar |
+| Esc | Clear the selection, or close without saving |
+
+Splits and dividers snap to 0.5% steps and to nearby existing edges, so lines stay aligned.
+Built-in templates are never changed: saving one creates a copy in your layouts.
+Your own layouts can be saved in place or as a new layout.
+
 ## Layouts
 Layouts are JSON. Zone `x`, `y`, `w`, `h` are fractions (0–1) of the screen area
 (the screen minus panels), so a layout works at any resolution.
