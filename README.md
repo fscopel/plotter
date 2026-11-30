@@ -5,8 +5,14 @@ FancyZones-style window zones for the Cinnamon desktop.
 ## Using it
 - Hold **Shift** while dragging a window: the active layout's zones appear on the monitor
   under the pointer, and the zone under the pointer lights up.
-- Release the mouse to snap the window into that zone. Let go of Shift first to drag normally.
-- **Super + Shift + Z** switches to the next layout and briefly previews it.
+- Release the mouse to snap the window into that zone (dropping in a gap or at the screen
+  edge picks the nearest zone). Let go of Shift first to drop the window where it is;
+  **Esc** ends the drag in place.
+- **Super + Shift + Z** switches to the next layout and previews it for 3 seconds.
+
+While Shift is held, Plotter moves the window itself instead of Cinnamon's window manager.
+Muffin has a hard-coded "Shift = snap to edges" rule during moves that would otherwise
+fight with the zones, and this also keeps Cinnamon's edge tiling out of the way.
 - Pick a layout, the gap size, zone numbers and the hotkey in
   *System Settings → Extensions → Plotter*.
 

@@ -16,7 +16,7 @@ const Main = imports.ui.main;
 const Settings = imports.ui.settings;
 
 const POLL_MS = 16;            // pointer/Shift polling interval while dragging
-const PREVIEW_MS = 1200;       // how long the layout preview stays up
+const PREVIEW_MS = 3000;       // how long the layout preview stays up
 const RELOAD_DEBOUNCE_MS = 300;
 
 const USER_DIR = GLib.build_filenamev([GLib.get_user_config_dir(), 'plotter']);
@@ -241,9 +241,20 @@ class ZoneOverlay {
         }
     }
 
+    // The zone under (x, y), or the nearest one when the pointer is in a gap
+    // or at the screen edge, so a drop never falls "between" zones.
     zoneIndexAt(x, y) {
-        return this.zones.findIndex(z =>
-            x >= z.x && x < z.x + z.width && y >= z.y && y < z.y + z.height);
+        let best = -1, bestDist = Infinity;
+        this.zones.forEach((z, i) => {
+            const dx = Math.max(z.x - x, 0, x - (z.x + z.width - 1));
+            const dy = Math.max(z.y - y, 0, y - (z.y + z.height - 1));
+            const dist = dx * dx + dy * dy;
+            if (dist < bestDist) {
+                best = i;
+                bestDist = dist;
+            }
+        });
+        return best;
     }
 
     setActive(index) {
@@ -268,6 +279,8 @@ class Plotter {
         this._metadata = metadata;
         this._signalIds = [];
         this._window = null;       // window currently being dragged
+        this._state = 'idle';      // 'idle' | 'muffin' | 'ours' (see drag tracking)
+        this._grabActor = null;
         this._pollId = 0;
         this._overlay = null;      // drag overlay
         this._preview = null;      // layout-switch preview
@@ -299,12 +312,10 @@ class Plotter {
         this._signalIds.forEach(id => global.display.disconnect(id));
         this._signalIds = [];
         Main.keybindingManager.removeHotKey(this._hotkeyName);
-        this._stopPolling();
-        this._destroyOverlay();
+        this._resetDrag();
         this._hidePreview();
         this._store.stop();
         this.settings.finalize();
-        this._window = null;
     }
 
     // Called by the "Open my layouts file" button in the settings.
@@ -377,8 +388,20 @@ class Plotter {
     }
 
     // ---- drag tracking ----
+    //
+    // A drag starts as a normal Muffin move (state 'muffin'). Muffin has a
+    // hard-coded rule that Shift during a move snaps the window to screen and
+    // window edges, which fights with our zones. So as soon as Shift is held,
+    // Plotter ends Muffin's grab and moves the window itself (state 'ours'),
+    // with a pointer grab so no app sees the motion or the release.
+    //
+    // Safety net: every poll checks that the mouse button is still physically
+    // down, so a missed release event can never leave the desktop grabbed.
+    // Escape also ends the drag.
 
     _onGrabBegin(window, op) {
+        if (this._state === 'ours')
+            return;   // our own end_grab_op() can emit events; ignore
         // Only mouse-driven moves; ignore resizes and keyboard moves.
         if (op !== Meta.GrabOp.MOVING)
             return;
@@ -387,36 +410,128 @@ class Plotter {
 
         this._hidePreview();
         this._window = window;
+        this._state = 'muffin';
         this._stopPolling();
         this._pollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, POLL_MS, () => {
-            this._update();
+            this._poll();
             return GLib.SOURCE_CONTINUE;
         });
-        this._update();
+        this._poll();
     }
 
     _onGrabEnd() {
-        if (!this._window)
+        // While we own the drag, Muffin's grab-op-end (from our own
+        // end_grab_op call) is expected and ignored.
+        if (this._state !== 'muffin')
+            return;
+        this._resetDrag();
+    }
+
+    _poll() {
+        const [x, y, mods] = global.get_pointer();
+        const shift = (mods & Clutter.ModifierType.SHIFT_MASK) !== 0;
+        const button = (mods & Clutter.ModifierType.BUTTON1_MASK) !== 0;
+
+        if (this._state === 'muffin') {
+            if (shift)
+                this._takeOver(x, y);
+            return;
+        }
+
+        if (this._state !== 'ours')
             return;
 
+        if (!button) {   // release we didn't get an event for
+            this._finishDrag(true);
+            return;
+        }
+
+        this._window.move_frame(true, x - this._offsetX, y - this._offsetY);
+        this._updateOverlay(x, y, shift);
+    }
+
+    _takeOver(x, y) {
         const window = this._window;
-        const shiftHeld = this._isShiftHeld();
+        const rect = window.get_frame_rect();
+        this._startRect = rect;
+
+        // Mark the drag as ours *before* ending Muffin's grab, so the
+        // grab-op-end it emits is ignored.
+        this._state = 'ours';
+        global.display.end_grab_op(global.get_current_time());
+
+        if (window.get_maximized()) {
+            window.unmaximize(Meta.MaximizeFlags.BOTH);
+            // Keep the pointer at the same relative spot on the title bar.
+            const r = window.get_frame_rect();
+            this._offsetX = Math.round(r.width * (x - rect.x) / Math.max(1, rect.width));
+            this._offsetY = Math.min(y - rect.y, r.height - 1);
+        } else {
+            this._offsetX = x - rect.x;
+            this._offsetY = y - rect.y;
+        }
+
+        // Invisible full-screen actor that receives all pointer/key events.
+        this._grabActor = new St.Widget({
+            reactive: true,
+            can_focus: true,
+            x: 0,
+            y: 0,
+            width: global.stage.width,
+            height: global.stage.height,
+        });
+        Main.uiGroup.add_child(this._grabActor);
+        this._grabActor.connect('button-release-event', () => {
+            this._finishDrag(true);
+            return Clutter.EVENT_STOP;
+        });
+        this._grabActor.connect('key-press-event', (actor, event) => {
+            if (event.get_key_symbol() === Clutter.KEY_Escape)
+                this._finishDrag(false);
+            return Clutter.EVENT_STOP;
+        });
+
+        if (!Main.pushModal(this._grabActor)) {
+            // Couldn't grab the pointer: give up gracefully, window stays put.
+            global.logError('Plotter: could not take over the drag (pushModal failed)');
+            this._grabActor.destroy();
+            this._grabActor = null;
+            this._resetDrag();
+            return;
+        }
+        this._grabActor.grab_key_focus();
+        this._poll();
+    }
+
+    // snap: drop into the highlighted zone if Shift is still held.
+    _finishDrag(snap) {
+        if (this._state !== 'ours')
+            return;
+        const window = this._window;
+        const shift = this._isShiftHeld();
         const overlay = this._overlay;
         const zone = overlay && overlay.activeIndex >= 0 ? overlay.zones[overlay.activeIndex] : null;
 
-        this._window = null;
+        this._resetDrag();
+
+        if (snap && shift && zone)
+            this._snap(window, zone);
+    }
+
+    _resetDrag() {
         this._stopPolling();
         this._destroyOverlay();
-
-        if (!shiftHeld || !zone)
-            return;
-
-        // Let Muffin finish the grab (and any edge tiling it decided on)
-        // before we move the window, so our placement wins.
-        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 30, () => {
-            this._snap(window, zone);
-            return GLib.SOURCE_REMOVE;
-        });
+        if (this._grabActor) {
+            try {
+                Main.popModal(this._grabActor);
+            } catch (e) {
+                global.logError(`Plotter: popModal failed: ${e}`);
+            }
+            this._grabActor.destroy();
+            this._grabActor = null;
+        }
+        this._state = 'idle';
+        this._window = null;
     }
 
     _stopPolling() {
@@ -431,19 +546,21 @@ class Plotter {
         return (mods & Clutter.ModifierType.SHIFT_MASK) !== 0;
     }
 
-    _update() {
+    _updateOverlay(x, y, shift) {
         const layout = this._layout;
-        if (!layout || !this._isShiftHeld()) {
+        if (!layout || !shift) {
             this._destroyOverlay();
             return;
         }
 
-        const [x, y] = global.get_pointer();
         const monitorIndex = monitorAt(x, y);
         if (!this._overlay || this._overlay.monitorIndex !== monitorIndex) {
             this._destroyOverlay();
             this._overlay = new ZoneOverlay(computeZones(layout, monitorIndex, this.gap),
                 monitorIndex, { showNumbers: this.showNumbers });
+            // Keep the invisible grab actor on top so it still gets events.
+            if (this._grabActor)
+                Main.uiGroup.set_child_above_sibling(this._grabActor, null);
         }
         this._overlay.setActive(this._overlay.zoneIndexAt(x, y));
     }
