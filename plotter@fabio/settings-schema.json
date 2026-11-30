@@ -58,6 +58,12 @@
         "description": "Span zones when this close to the line between them",
         "tooltip": "While Shift-dragging, bringing the mouse this close to the line between zones highlights all of them, and dropping stretches the window across them. 0 turns it off. Shift+Ctrl spanning always works."
     },
+    "restore-size": {
+        "type": "switch",
+        "default": true,
+        "description": "Restore a window's original size when dragging it out of a zone",
+        "tooltip": "Only for windows Plotter snapped and that you haven't resized since."
+    },
     "appearance-section": {
         "type": "section",
         "description": "Appearance"

@@ -12,6 +12,9 @@ FancyZones-style window zones for the Cinnamon desktop.
   and the window stretches across them (sensitivity is in the settings; 0 turns it off).
 - Add **Ctrl** while dragging (Shift + Ctrl) to span several zones: the window covers every
   zone from the one where you pressed Ctrl to the one under the pointer.
+- Dragging a window Plotter snapped (with or without Shift) gives it back the size it had
+  before snapping, with your grab point still under the mouse. Windows you've resized or
+  maximized since are left alone. Can be turned off in the settings.
 - **Super + Shift + Z** switches the layout of the monitor under the mouse and previews it for 3 seconds.
 
 While Shift is held, Plotter moves the window itself instead of Cinnamon's window manager.

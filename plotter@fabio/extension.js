@@ -26,6 +26,9 @@ const Editor = require('./editor');
 const POLL_MS = 16;            // pointer/Shift polling interval while dragging
 const PREVIEW_MS = 3000;       // how long the layout preview stays up
 const RELOAD_DEBOUNCE_MS = 300;
+const RESTORE_DRAG_PX = 8;     // movement before a plain drag restores the size
+const SNAP_TOLERANCE_PX = 40;  // apps with size steps (terminals) land near, not on, the zone
+const SNAP_SETTLE_MS = 250;    // when to read back the size an app actually took
 
 const USER_DIR = GLib.build_filenamev([GLib.get_user_config_dir(), 'plotter']);
 const USER_FILE = GLib.build_filenamev([USER_DIR, 'layouts.json']);
@@ -421,6 +424,9 @@ class Plotter {
         this._editor = null;
         this._spanAnchor = -1;     // zone where Ctrl was pressed (spanning)
         this._connectors = new Map();   // monitor index -> connector name
+        // Windows Plotter snapped: window -> { original: {width, height},
+        // snapped: frame rect after snapping, unmanagedId }.
+        this._snapped = new Map();
     }
 
     enable() {
@@ -432,6 +438,7 @@ class Plotter {
         this.settings.bind('highlight-color', 'highlightColor');
         this.settings.bind('gap', 'gap');
         this.settings.bind('edge-span', 'edgeSpan');
+        this.settings.bind('restore-size', 'restoreSize');
         this.settings.bind('show-numbers', 'showNumbers');
         this.settings.bind('cycle-hotkey', 'cycleHotkey', () => this._bindHotkey());
         this.settings.bind('editor-hotkey', 'editorHotkey', () => this._bindHotkey());
@@ -461,6 +468,9 @@ class Plotter {
         this._signalIds.forEach(id => global.display.disconnect(id));
         this._signalIds = [];
         Main.layoutManager.disconnect(this._monitorsChangedId);
+        for (const [window, entry] of this._snapped)
+            window.disconnect(entry.unmanagedId);
+        this._snapped.clear();
         global.display.disconnect(this._workareasChangedId);
         Main.keybindingManager.removeHotKey(this._hotkeyName);
         Main.keybindingManager.removeHotKey(this._editorHotkeyName);
@@ -703,6 +713,8 @@ class Plotter {
         this._hidePreview();
         this._window = window;
         this._state = 'muffin';
+        [this._pressX, this._pressY] = global.get_pointer();
+        this._grabStartRect = window.get_frame_rect();
         this._stopPolling();
         this._pollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, POLL_MS, () => {
             this._poll();
@@ -725,7 +737,10 @@ class Plotter {
         const button = (mods & Clutter.ModifierType.BUTTON1_MASK) !== 0;
 
         if (this._state === 'muffin') {
-            if (shift)
+            // Shift: zones. A snapped window dragged a little: restore its
+            // size, which Muffin can't do mid-move, so we take over either way.
+            const moved = Math.hypot(x - this._pressX, y - this._pressY) > RESTORE_DRAG_PX;
+            if (shift || (moved && this._restorableSize(this._window, this._grabStartRect)))
                 this._takeOver(x, y);
             return;
         }
@@ -745,23 +760,29 @@ class Plotter {
 
     _takeOver(x, y) {
         const window = this._window;
-        const rect = window.get_frame_rect();
-        this._startRect = rect;
 
         // Mark the drag as ours *before* ending Muffin's grab, so the
         // grab-op-end it emits is ignored.
         this._state = 'ours';
         global.display.end_grab_op(global.get_current_time());
 
+        // Where the pointer grabbed the window, measured when the drag
+        // started: Muffin's window position can lag the pointer mid-drag.
+        const start = this._grabStartRect;
+        const restore = this._restorableSize(window, start);
+        this._forgetSnap(window);
         if (window.get_maximized()) {
             window.unmaximize(Meta.MaximizeFlags.BOTH);
-            // Keep the pointer at the same relative spot on the title bar.
-            const r = window.get_frame_rect();
-            this._offsetX = Math.round(r.width * (x - rect.x) / Math.max(1, rect.width));
-            this._offsetY = Math.min(y - rect.y, r.height - 1);
+            this._keepPointerOnWindow(start, window.get_frame_rect());
+        } else if (restore) {
+            // Back to the size it had before Plotter snapped it, keeping the
+            // pointer at the same relative spot on the title bar.
+            this._keepPointerOnWindow(start, restore);
+            window.move_resize_frame(true, x - this._offsetX, y - this._offsetY,
+                restore.width, restore.height);
         } else {
-            this._offsetX = x - rect.x;
-            this._offsetY = y - rect.y;
+            this._offsetX = this._pressX - start.x;
+            this._offsetY = this._pressY - start.y;
         }
 
         // Invisible full-screen actor that receives all pointer/key events.
@@ -794,6 +815,15 @@ class Plotter {
         }
         this._grabActor.grab_key_focus();
         this._poll();
+    }
+
+    // Pointer offset into a window that changes from size `before` (its
+    // rect when the drag started) to `after`: same relative x along the
+    // title bar, same distance from the top.
+    _keepPointerOnWindow(before, after) {
+        const fx = (this._pressX - before.x) / Math.max(1, before.width);
+        this._offsetX = Math.min(after.width - 1, Math.max(0, Math.round(after.width * fx)));
+        this._offsetY = Math.min(after.height - 1, Math.max(0, this._pressY - before.y));
     }
 
     // snap: drop into the highlighted zone if Shift is still held.
@@ -885,7 +915,54 @@ class Plotter {
 
     // ---- snapping ----
 
+    // The size to restore when `window` is dragged, or null: only for
+    // windows Plotter snapped that are still where it put them (not resized,
+    // maximized or tiled by the user since).
+    // `r` is the window's frame rect when the drag started.
+    _restorableSize(window, r) {
+        if (!this.restoreSize || !window)
+            return null;
+        const entry = this._snapped.get(window);
+        if (!entry)
+            return null;
+        const s = entry.snapped;
+        const same = Math.abs(r.x - s.x) <= SNAP_TOLERANCE_PX && Math.abs(r.y - s.y) <= SNAP_TOLERANCE_PX &&
+            Math.abs(r.width - s.width) <= SNAP_TOLERANCE_PX && Math.abs(r.height - s.height) <= SNAP_TOLERANCE_PX;
+        if (!same || window.get_maximized()) {
+            this._forgetSnap(window);
+            return null;
+        }
+        return entry.original;
+    }
+
+    _forgetSnap(window) {
+        const entry = this._snapped.get(window);
+        if (entry) {
+            window.disconnect(entry.unmanagedId);
+            this._snapped.delete(window);
+        }
+    }
+
+    _rememberSnap(window, original, target) {
+        this._forgetSnap(window);
+        const entry = {
+            original: { width: original.width, height: original.height },
+            snapped: target,
+            unmanagedId: window.connect('unmanaged', () => this._forgetSnap(window)),
+        };
+        this._snapped.set(window, entry);
+        // Apps with size steps may settle slightly off the zone: record
+        // where the window actually ended up.
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, SNAP_SETTLE_MS, () => {
+            if (this._snapped.get(window) === entry)
+                entry.snapped = window.get_frame_rect();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
     _snap(window, zone) {
+        // Size before snapping (after any unmaximize during the drag).
+        const original = window.get_frame_rect();
         try {
             if (window.get_maximized())
                 window.unmaximize(Meta.MaximizeFlags.BOTH);
@@ -896,6 +973,8 @@ class Plotter {
             global.logError(`Plotter: could not untile window: ${e}`);
         }
         window.move_resize_frame(true, zone.x, zone.y, zone.width, zone.height);
+        this._rememberSnap(window, original,
+            { x: zone.x, y: zone.y, width: zone.width, height: zone.height });
     }
 }
 
