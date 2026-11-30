@@ -23,6 +23,21 @@ const Main = imports.ui.main;
 const Settings = imports.ui.settings;
 const Editor = require('./editor');
 
+// Translations: Cinnamon Spices compiles po/*.po into this domain.
+const Gettext = imports.gettext;
+const UUID = 'plotter@fscopel';
+Gettext.bindtextdomain(UUID, GLib.get_home_dir() + '/.local/share/locale');
+
+function _(str) {
+    return Gettext.dgettext(UUID, str);
+}
+
+// Fills %s placeholders in order, so translators get whole sentences.
+function fmt(str, ...args) {
+    let i = 0;
+    return str.replace(/%s/g, () => String(args[i++]));
+}
+
 const POLL_MS = 16;            // pointer/Shift polling interval while dragging
 const PREVIEW_MS = 3000;       // how long the layout preview stays up
 const RELOAD_DEBOUNCE_MS = 300;
@@ -54,7 +69,7 @@ const EXAMPLE_USER_FILE = {
 function readJson(path) {
     const [ok, bytes] = GLib.file_get_contents(path);
     if (!ok)
-        throw new Error(`could not read ${path}`);
+        throw new Error(fmt(_('Could not read %s.'), path));
     return JSON.parse(new TextDecoder().decode(bytes));
 }
 
@@ -65,16 +80,16 @@ function isFraction(v) {
 // Returns an error message, or null if the layout is usable.
 function validateLayout(layout) {
     if (!layout || typeof layout.id !== 'string' || layout.id === '')
-        return 'layout needs a non-empty "id"';
+        return _('A layout needs a non-empty "id".');
     if (!Array.isArray(layout.zones) || layout.zones.length === 0)
-        return `layout "${layout.id}" needs at least one zone`;
+        return fmt(_('Layout "%s" needs at least one zone.'), layout.id);
     for (const [i, z] of layout.zones.entries()) {
         const ok = z && isFraction(z.x) && isFraction(z.y) &&
             isFraction(z.w) && isFraction(z.h) && z.w > 0 && z.h > 0 &&
             z.x + z.w <= 1.001 && z.y + z.h <= 1.001;
         if (!ok)
-            return `layout "${layout.id}", zone ${i + 1}: x, y, w, h must be ` +
-                   'fractions between 0 and 1 that stay inside the screen';
+            return fmt(_('Layout "%s", zone %s: x, y, w and h must be fractions between 0 and 1 that stay inside the screen.'),
+                layout.id, i + 1);
     }
     return null;
 }
@@ -150,8 +165,8 @@ class LayoutStore {
             } catch (e) {
                 // Never overwrite a file we couldn't parse: it may hold the
                 // user's hand-written layouts with a typo in them.
-                throw new Error('~/.config/plotter/layouts.json has an error, so it wasn\'t ' +
-                                `overwritten. Fix it and save again. (${e.message})`);
+                throw new Error(fmt(_("%s has an error, so it wasn't overwritten. Fix it and save again. (%s)"),
+                    '~/.config/plotter/layouts.json', e.message));
             }
         }
         if (!Array.isArray(data.layouts))
@@ -173,7 +188,7 @@ class LayoutStore {
         try {
             data = readJson(path);
         } catch (e) {
-            Main.notifyError('Plotter: could not read layouts', `${label}: ${e.message}`);
+            Main.notifyError(_('Plotter: could not read layouts'), `${label}: ${e.message}`);
             return [];
         }
         const list = Array.isArray(data.layouts) ? data.layouts : [];
@@ -181,7 +196,7 @@ class LayoutStore {
         for (const layout of list) {
             const err = validateLayout(layout);
             if (err) {
-                Main.notifyError('Plotter: skipped a layout', `${label}: ${err}`);
+                Main.notifyError(_('Plotter: skipped a layout'), `${label}: ${err}`);
                 continue;
             }
             valid.push({ id: layout.id, name: layout.name || layout.id, zones: layout.zones });
@@ -487,7 +502,7 @@ class Plotter {
         try {
             Gio.AppInfo.launch_default_for_uri(Gio.File.new_for_path(USER_FILE).get_uri(), null);
         } catch (e) {
-            Main.notifyError('Plotter: could not open layouts file', e.message);
+            Main.notifyError(_('Plotter: could not open the layouts file'), e.message);
         }
     }
 
@@ -513,21 +528,21 @@ class Plotter {
         this._hidePreview();
 
         const source = blank
-            ? { id: null, name: 'New layout', zones: [{ x: 0, y: 0, w: 1, h: 1 }] }
+            ? { id: null, name: _('New layout'), zones: [{ x: 0, y: 0, w: 1, h: 1 }] }
             : current;
         const isUser = !blank && this._store.isUserLayout(source.id);
 
         // Templates are never changed in place: saving one creates a copy.
         const saveModes = isUser
-            ? [{ label: 'Save', asNew: false }, { label: 'Save as new', asNew: true }]
-            : [{ label: blank ? 'Save' : 'Save as my layout', asNew: true }];
+            ? [{ label: _('Save'), asNew: false }, { label: _('Save as new'), asNew: true }]
+            : [{ label: blank ? _('Save') : _('Save as my layout'), asNew: true }];
 
         try {
             this._editor = new Editor.LayoutEditor({
                 monitorIndex,
                 layout: {
                     id: source.id,
-                    name: isUser || blank ? source.name : `${source.name} (custom)`,
+                    name: isUser || blank ? source.name : fmt(_('%s (custom)'), source.name),
                     zones: source.zones,
                 },
                 saveModes,
@@ -538,7 +553,7 @@ class Plotter {
             });
         } catch (e) {
             this._editor = null;
-            Main.notifyError('Plotter: could not open the layout editor', e.message);
+            Main.notifyError(_('Plotter: could not open the layout editor'), e.message);
         }
     }
 
@@ -611,7 +626,7 @@ class Plotter {
         this._hidePreview();
         if (this._editor) {
             this._editor.close();
-            Main.notify('Plotter', 'The monitor setup changed, so the layout editor was closed without saving.');
+            Main.notify(_('Plotter'), _('The monitor setup changed, so the layout editor was closed without saving.'));
         }
     }
 

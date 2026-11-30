@@ -58,7 +58,7 @@ Your own layouts can be saved in place or as a new layout.
 Layouts are JSON. Zone `x`, `y`, `w`, `h` are fractions (0–1) of the screen area
 (the screen minus panels), so a layout works at any resolution.
 
-- `plotter@fabio/templates.json`: built-in templates.
+- `plotter@fscopel/templates.json`: built-in templates.
 - `~/.config/plotter/layouts.json`: your own layouts. Created on first run with an example.
   Plotter reloads it as soon as you save it. A layout with the same `id` as a template replaces it.
   The settings page has a button that opens this file.
@@ -80,11 +80,20 @@ Layouts are JSON. Zone `x`, `y`, `w`, `h` are fractions (0–1) of the screen ar
 
 Invalid layouts are skipped, and a desktop notification says why.
 
+## Publishing to Cinnamon Spices
+`./tools/build-spice.sh` assembles `dist/plotter@fscopel/` in the Spices layout (info.json,
+README, screenshot, icon, translation template). Copy that folder into a fork of
+`linuxmint/cinnamon-spices-extensions`, run `./validate-spice plotter@fscopel` there, and open
+a pull request titled `Plotter: new extension`. A draft description is in
+`spices/PULL_REQUEST.md`.
+
+After changing user-facing strings, regenerate `plotter@fscopel/po/plotter@fscopel.pot`.
+
 ## Development
 The extension folder is symlinked into `~/.local/share/cinnamon/extensions/`.
 After editing, reload it with:
 
     gdbus call --session --dest org.Cinnamon --object-path /org/Cinnamon \
-      --method org.Cinnamon.ReloadXlet 'plotter@fabio' 'EXTENSION'
+      --method org.Cinnamon.ReloadXlet 'plotter@fscopel' 'EXTENSION'
 
 Logs go to `~/.xsession-errors` (or Looking Glass: Super+L).

@@ -14,8 +14,17 @@
 // Zones are kept as fractions (0..1) of the monitor's work area, the same
 // format as the layout files.
 
-const { Clutter, St } = imports.gi;
+const { Clutter, GLib, St } = imports.gi;
 const Main = imports.ui.main;
+
+// Translations: Cinnamon Spices compiles po/*.po into this domain.
+const Gettext = imports.gettext;
+const UUID = 'plotter@fscopel';
+Gettext.bindtextdomain(UUID, GLib.get_home_dir() + '/.local/share/locale');
+
+function _(str) {
+    return Gettext.dgettext(UUID, str);
+}
 
 const MIN_SIZE = 0.03;     // smallest zone side, as a fraction of the screen
 const SNAP_STEP = 0.005;   // split and divider positions snap to 0.5% steps...
@@ -26,9 +35,17 @@ const ZONE_INSET_PX = 3;   // visual spacing between zone boxes
 const UNDO_LIMIT = 50;
 const EPS = 1e-4;
 
-const HELP_TEXT =
-    'Click: split side by side  ·  Shift+click: split top/bottom  ·  Drag a line: resize  ·  ' +
-    'Ctrl+click: select  ·  M: merge  ·  Del: delete  ·  Ctrl+Z: undo  ·  H: hide toolbar  ·  Esc: close';
+const HELP_TEXT = [
+    _('Click: split side by side'),
+    _('Shift+click: split top/bottom'),
+    _('Drag a line: resize'),
+    _('Ctrl+click: select'),
+    _('M: merge'),
+    _('Del: delete'),
+    _('Ctrl+Z: undo'),
+    _('H: hide toolbar'),
+    _('Esc: close'),
+].join('  \u00b7  ');
 
 function cloneZones(zones) {
     return zones.map(z => ({ x: z.x, y: z.y, w: z.w, h: z.h }));
@@ -73,7 +90,7 @@ var LayoutEditor = class LayoutEditor {
         if (!Main.pushModal(this.actor)) {
             this.actor.destroy();
             this._closed = true;
-            throw new Error('could not grab the keyboard and mouse for the editor');
+            throw new Error(_('Could not grab the keyboard and mouse for the editor.'));
         }
         global.stage.set_key_focus(this.actor);
     }
@@ -138,7 +155,7 @@ var LayoutEditor = class LayoutEditor {
         const row = new St.BoxLayout({ style_class: 'plotter-editor-row' });
         row.add_child(new St.Label({
             style_class: 'plotter-editor-title',
-            text: 'Layout name',
+            text: _('Layout name'),
             y_align: Clutter.ActorAlign.CENTER,
         }));
         this._entry = new St.Entry({
@@ -160,9 +177,9 @@ var LayoutEditor = class LayoutEditor {
         };
         saveModes.forEach((mode, i) =>
             button(mode.label, i === 0, () => this._save(mode.asNew)));
-        button('Start over', false, () => this._startOver());
-        button('Revert', false, () => this._revert());
-        button('Cancel', false, () => this.close());
+        button(_('Start over'), false, () => this._startOver());
+        button(_('Revert'), false, () => this._revert());
+        button(_('Cancel'), false, () => this.close());
         this._toolbar.add_child(row);
 
         this._toolbar.add_child(new St.Label({ style_class: 'plotter-editor-help', text: HELP_TEXT }));
@@ -429,13 +446,13 @@ var LayoutEditor = class LayoutEditor {
         if (horizontal) {
             const c = this._snap(fy, 'h', null);
             if (c - z.y < MIN_SIZE || z.y + z.h - c < MIN_SIZE)
-                return this._setStatus('Too close to the edge of the zone to split there.');
+                return this._setStatus(_('Too close to the edge of the zone to split there.'));
             a = { x: z.x, y: z.y, w: z.w, h: c - z.y };
             b = { x: z.x, y: c, w: z.w, h: z.y + z.h - c };
         } else {
             const c = this._snap(fx, 'v', null);
             if (c - z.x < MIN_SIZE || z.x + z.w - c < MIN_SIZE)
-                return this._setStatus('Too close to the edge of the zone to split there.');
+                return this._setStatus(_('Too close to the edge of the zone to split there.'));
             a = { x: z.x, y: z.y, w: c - z.x, h: z.h };
             b = { x: c, y: z.y, w: z.x + z.w - c, h: z.h };
         }
@@ -449,7 +466,7 @@ var LayoutEditor = class LayoutEditor {
     _merge() {
         const sel = [...this._selected].sort((p, q) => p - q);
         if (sel.length < 2)
-            return this._setStatus('Ctrl+click two or more zones, then press M to merge them.');
+            return this._setStatus(_('Ctrl+click two or more zones, then press M to merge them.'));
 
         const zs = sel.map(i => this._zones[i]);
         const x0 = Math.min(...zs.map(z => z.x)), y0 = Math.min(...zs.map(z => z.y));
@@ -459,7 +476,7 @@ var LayoutEditor = class LayoutEditor {
             Math.min(x1, z.x + z.w) - Math.max(x0, z.x) > EPS &&
             Math.min(y1, z.y + z.h) - Math.max(y0, z.y) > EPS);
         if (Math.abs(area - (x1 - x0) * (y1 - y0)) > 1e-3 || overlapsOther)
-            return this._setStatus("Those zones don't form a rectangle together, so they can't be merged.");
+            return this._setStatus(_("Those zones don't form a rectangle together, so they can't be merged."));
 
         this._pushUndo();
         const merged = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
@@ -472,20 +489,20 @@ var LayoutEditor = class LayoutEditor {
 
     _deleteSelected() {
         if (!this._selected.size)
-            return this._setStatus('Ctrl+click zones to select them, then press Delete.');
+            return this._setStatus(_('Ctrl+click zones to select them, then press Delete.'));
         if (this._selected.size >= this._zones.length)
-            return this._setStatus('A layout needs at least one zone.');
+            return this._setStatus(_('A layout needs at least one zone.'));
         this._pushUndo();
         this._zones = this._zones.filter((z, i) => !this._selected.has(i));
         this._selected.clear();
-        this._setStatus('Deleted. Windows can’t snap to the empty space; Ctrl+Z to undo.');
+        this._setStatus(_("Deleted. Windows can't snap to the empty space; Ctrl+Z to undo."));
         this._render();
     }
 
     _undoLast() {
         const prev = this._undo.pop();
         if (!prev)
-            return this._setStatus('Nothing to undo.');
+            return this._setStatus(_('Nothing to undo.'));
         this._zones = prev;
         this._selected.clear();
         this._setStatus(null);
@@ -496,7 +513,7 @@ var LayoutEditor = class LayoutEditor {
         this._pushUndo();
         this._zones = [{ x: 0, y: 0, w: 1, h: 1 }];
         this._selected.clear();
-        this._setStatus('Started over with one zone. Click to split it; Ctrl+Z to undo.');
+        this._setStatus(_('Started over with one zone. Click to split it; Ctrl+Z to undo.'));
         this._render();
     }
 
@@ -512,7 +529,7 @@ var LayoutEditor = class LayoutEditor {
     _save(asNew) {
         const name = this._entry.text.trim();
         if (!name) {
-            this._setStatus('Give the layout a name first.');
+            this._setStatus(_('Give the layout a name first.'));
             return;
         }
         const round = v => Math.round(v * 10000) / 10000;
@@ -615,7 +632,7 @@ var LayoutEditor = class LayoutEditor {
             else
                 this._selected.add(i);
             this._setStatus(this._selected.size > 1
-                ? 'Press M to merge the selected zones, or Delete to remove them.' : null);
+                ? _('Press M to merge the selected zones, or Delete to remove them.') : null);
             this._render();
         } else {
             this._split(i, fx, fy, ptr.shift);
