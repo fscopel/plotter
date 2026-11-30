@@ -8,6 +8,8 @@ FancyZones-style window zones for the Cinnamon desktop.
 - Release the mouse to snap the window into that zone (dropping in a gap or at the screen
   edge picks the nearest zone). Let go of Shift first to drop the window where it is;
   **Esc** ends the drag in place.
+- Drag to the line between zones to span them: every zone touching that spot lights up
+  and the window stretches across them (sensitivity is in the settings; 0 turns it off).
 - Add **Ctrl** while dragging (Shift + Ctrl) to span several zones: the window covers every
   zone from the one where you pressed Ctrl to the one under the pointer.
 - **Super + Shift + Z** switches the layout of the monitor under the mouse and previews it for 3 seconds.

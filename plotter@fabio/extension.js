@@ -276,13 +276,13 @@ function boundingRect(rects) {
     return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
 }
 
-// The zones covered when spanning from zone a to zone b: start with the
-// box around both, then keep adding any zone that pokes into the box
-// (growing the box) until it stops changing. Gaps between zones count as
-// inside the box, so the result is always a clean rectangle of zones.
-function spanZones(zones, a, b) {
-    const set = new Set([a, b]);
-    let box = boundingRect([zones[a], zones[b]]);
+// The zones covered when spanning a set of zones: start with the box around
+// them, then keep adding any zone that pokes into the box (growing the box)
+// until it stops changing. Gaps between zones count as inside the box, so
+// the result is always a clean rectangle of zones.
+function spanZones(zones, start) {
+    const set = new Set(start);
+    let box = boundingRect([...set].map(j => zones[j]));
     let grew = true;
     while (grew) {
         grew = false;
@@ -354,6 +354,19 @@ class ZoneOverlay {
         }
     }
 
+    // Every zone within `px` pixels of (x, y): more than one when the pointer
+    // is near the line between zones.
+    zonesNear(x, y, px) {
+        const out = [];
+        this.zones.forEach((z, i) => {
+            const dx = Math.max(z.x - x, 0, x - (z.x + z.width - 1));
+            const dy = Math.max(z.y - y, 0, y - (z.y + z.height - 1));
+            if (dx * dx + dy * dy <= px * px)
+                out.push(i);
+        });
+        return out;
+    }
+
     // The zone under (x, y), or the nearest one when the pointer is in a gap
     // or at the screen edge, so a drop never falls "between" zones.
     zoneIndexAt(x, y) {
@@ -418,6 +431,7 @@ class Plotter {
         this.settings.bind('zone-color', 'zoneColor');
         this.settings.bind('highlight-color', 'highlightColor');
         this.settings.bind('gap', 'gap');
+        this.settings.bind('edge-span', 'edgeSpan');
         this.settings.bind('show-numbers', 'showNumbers');
         this.settings.bind('cycle-hotkey', 'cycleHotkey', () => this._bindHotkey());
         this.settings.bind('editor-hotkey', 'editorHotkey', () => this._bindHotkey());
@@ -824,8 +838,9 @@ class Plotter {
         return (mods & Clutter.ModifierType.SHIFT_MASK) !== 0;
     }
 
-    // Shift shows the zones; adding Ctrl spans from the zone where Ctrl was
-    // first pressed to the zone under the pointer.
+    // Shift shows the zones. Near the line between zones, all the zones
+    // touching that spot light up together (edge spanning). Adding Ctrl spans
+    // from the zone where Ctrl was first pressed to the zone under the pointer.
     _updateOverlay(x, y, shift, ctrl) {
         const monitorIndex = monitorAt(x, y);
         const layout = this._layoutFor(monitorIndex);
@@ -849,12 +864,15 @@ class Plotter {
         }
         if (!ctrl) {
             this._spanAnchor = -1;
-            this._overlay.setActive([current]);
+            const near = this.edgeSpan > 0 ? this._overlay.zonesNear(x, y, this.edgeSpan) : [];
+            this._overlay.setActive(near.length > 1
+                ? spanZones(this._overlay.zones, near).indices
+                : [current]);
             return;
         }
         if (this._spanAnchor < 0)
             this._spanAnchor = current;
-        this._overlay.setActive(spanZones(this._overlay.zones, this._spanAnchor, current).indices);
+        this._overlay.setActive(spanZones(this._overlay.zones, [this._spanAnchor, current]).indices);
     }
 
     _destroyOverlay() {

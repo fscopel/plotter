@@ -44,6 +44,20 @@
         "callback": "openLayoutsFile",
         "tooltip": "Your own layouts live in ~/.config/plotter/layouts.json. Plotter reloads it as soon as you save."
     },
+    "behaviour-section": {
+        "type": "section",
+        "description": "Behaviour"
+    },
+    "edge-span": {
+        "type": "spinbutton",
+        "default": 30,
+        "min": 0,
+        "max": 150,
+        "step": 5,
+        "units": "pixels",
+        "description": "Span zones when this close to the line between them",
+        "tooltip": "While Shift-dragging, bringing the mouse this close to the line between zones highlights all of them, and dropping stretches the window across them. 0 turns it off. Shift+Ctrl spanning always works."
+    },
     "appearance-section": {
         "type": "section",
         "description": "Appearance"
