@@ -1,0 +1,44 @@
+{
+    "layout-section": {
+        "type": "section",
+        "description": "Layout"
+    },
+    "layout": {
+        "type": "combobox",
+        "default": "priority-grid",
+        "options": {
+            "Priority grid (25 / 50 / 25)": "priority-grid"
+        },
+        "description": "Active layout",
+        "tooltip": "Hold Shift while dragging a window to snap it into one of this layout's zones."
+    },
+    "cycle-hotkey": {
+        "type": "keybinding",
+        "default": "<Super><Shift>z",
+        "description": "Switch to the next layout"
+    },
+    "open-layouts-folder": {
+        "type": "button",
+        "description": "Open my layouts file",
+        "callback": "openLayoutsFile",
+        "tooltip": "Your own layouts live in ~/.config/plotter/layouts.json. Plotter reloads it as soon as you save."
+    },
+    "appearance-section": {
+        "type": "section",
+        "description": "Appearance"
+    },
+    "gap": {
+        "type": "spinbutton",
+        "default": 8,
+        "min": 0,
+        "max": 64,
+        "step": 1,
+        "units": "pixels",
+        "description": "Gap around and between zones"
+    },
+    "show-numbers": {
+        "type": "switch",
+        "default": true,
+        "description": "Show zone numbers while dragging"
+    }
+}
