@@ -12,6 +12,11 @@
 // template replaces it.
 //
 // The visual layout editor lives in editor.js and saves into the user file.
+//
+// Each monitor can have its own layout: the primary monitor uses the
+// "layout" setting (the picker in Settings); other monitors use the layout
+// last chosen on them with the cycle hotkey or the editor, keyed by
+// connector name (e.g. "HDMI-1") so it survives rearranging screens.
 
 const { Clutter, Gio, GLib, Meta, St } = imports.gi;
 const Main = imports.ui.main;
@@ -240,12 +245,67 @@ function monitorAt(x, y) {
     return Main.layoutManager.primaryIndex;
 }
 
+// Parses "rgba(r, g, b, a)", "rgb(r, g, b)" or "#rrggbb" into [r, g, b, a].
+function parseColor(str, fallback) {
+    const m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)$/.exec(str || '');
+    if (m)
+        return [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]];
+    const h = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(str || '');
+    if (h)
+        return [parseInt(h[1], 16), parseInt(h[2], 16), parseInt(h[3], 16), 1];
+    return fallback;
+}
+
+// Inline style for a zone: the chosen fill, plus a border in the same
+// colour but much more opaque so the zone edges stay visible.
+function zoneStyle(color) {
+    const [r, g, b, a] = color.map((v, i) => i < 3 ? Math.round(v) : v);
+    const borderAlpha = Math.min(1, a + 0.55).toFixed(2);
+    return `background-color: rgba(${r}, ${g}, ${b}, ${a.toFixed(2)}); ` +
+           `border-color: rgba(${r}, ${g}, ${b}, ${borderAlpha});`;
+}
+
+function rectsOverlap(a, b) {
+    return Math.min(a.x + a.width, b.x + b.width) > Math.max(a.x, b.x) &&
+           Math.min(a.y + a.height, b.y + b.height) > Math.max(a.y, b.y);
+}
+
+function boundingRect(rects) {
+    const x0 = Math.min(...rects.map(r => r.x)), y0 = Math.min(...rects.map(r => r.y));
+    const x1 = Math.max(...rects.map(r => r.x + r.width)), y1 = Math.max(...rects.map(r => r.y + r.height));
+    return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+}
+
+// The zones covered when spanning from zone a to zone b: start with the
+// box around both, then keep adding any zone that pokes into the box
+// (growing the box) until it stops changing. Gaps between zones count as
+// inside the box, so the result is always a clean rectangle of zones.
+function spanZones(zones, a, b) {
+    const set = new Set([a, b]);
+    let box = boundingRect([zones[a], zones[b]]);
+    let grew = true;
+    while (grew) {
+        grew = false;
+        zones.forEach((z, i) => {
+            if (!set.has(i) && rectsOverlap(z, box)) {
+                set.add(i);
+                box = boundingRect([...set].map(j => zones[j]));
+                grew = true;
+            }
+        });
+    }
+    return { indices: [...set], rect: box };
+}
+
 class ZoneOverlay {
     // title: optional text shown in the middle of the monitor (layout preview).
-    constructor(zones, monitorIndex, { showNumbers, title }) {
+    constructor(zones, monitorIndex, { showNumbers, title, zoneColor, highlightColor }) {
         this.zones = zones;
         this.monitorIndex = monitorIndex;
-        this.activeIndex = -1;
+        this.active = [];          // indices of highlighted zones
+        this.targetRect = null;    // where a drop would put the window
+        this._normalStyle = zoneStyle(zoneColor);
+        this._activeStyle = zoneStyle(highlightColor);
 
         this.actor = new St.Widget({
             reactive: false,
@@ -260,6 +320,7 @@ class ZoneOverlay {
         this._zoneActors = zones.map((z, i) => {
             const actor = new St.Widget({
                 style_class: 'plotter-zone',
+                style: this._normalStyle,
                 reactive: false,
                 x: z.x,
                 y: z.y,
@@ -309,14 +370,19 @@ class ZoneOverlay {
         return best;
     }
 
-    setActive(index) {
-        if (index === this.activeIndex)
+    // Highlight a set of zones; the drop target is the box around them.
+    setActive(indices) {
+        const key = indices.slice().sort((a, b) => a - b).join(',');
+        if (key === this.active.slice().sort((a, b) => a - b).join(','))
             return;
-        if (this.activeIndex >= 0)
-            this._zoneActors[this.activeIndex].remove_style_class_name('plotter-zone-active');
-        if (index >= 0)
-            this._zoneActors[index].add_style_class_name('plotter-zone-active');
-        this.activeIndex = index;
+        for (const i of this.active)
+            this._zoneActors[i].style = this._normalStyle;
+        for (const i of indices)
+            this._zoneActors[i].style = this._activeStyle;
+        this.active = indices;
+        this.targetRect = indices.length
+            ? boundingRect(indices.map(i => this.zones[i]))
+            : null;
     }
 
     destroy() {
@@ -340,11 +406,17 @@ class Plotter {
         this._hotkeyName = `${metadata.uuid}-cycle`;
         this._editorHotkeyName = `${metadata.uuid}-editor`;
         this._editor = null;
+        this._spanAnchor = -1;     // zone where Ctrl was pressed (spanning)
+        this._connectors = new Map();   // monitor index -> connector name
     }
 
     enable() {
         this.settings = new Settings.ExtensionSettings(this, this._metadata.uuid);
-        this.settings.bind('layout', 'layoutId', () => this._showPreview());
+        this.settings.bind('layout', 'layoutId',
+            () => this._showPreview(Main.layoutManager.primaryIndex));
+        this.settings.bind('monitor-layouts', 'monitorLayouts');
+        this.settings.bind('zone-color', 'zoneColor');
+        this.settings.bind('highlight-color', 'highlightColor');
         this.settings.bind('gap', 'gap');
         this.settings.bind('show-numbers', 'showNumbers');
         this.settings.bind('cycle-hotkey', 'cycleHotkey', () => this._bindHotkey());
@@ -361,11 +433,21 @@ class Plotter {
             this._onGrabBegin(args[args.length - 2], args[args.length - 1])));
         this._signalIds.push(display.connect('grab-op-end',
             () => this._onGrabEnd()));
+
+        this._refreshConnectors();
+        this._monitorsChangedId = Main.layoutManager.connect('monitors-changed',
+            () => this._onMonitorsChanged());
+        this._workareasChangedId = display.connect('workareas-changed', () => {
+            // Panels moved or resized: rebuild the overlay on the next poll.
+            this._destroyOverlay();
+        });
     }
 
     disable() {
         this._signalIds.forEach(id => global.display.disconnect(id));
         this._signalIds = [];
+        Main.layoutManager.disconnect(this._monitorsChangedId);
+        global.display.disconnect(this._workareasChangedId);
         Main.keybindingManager.removeHotKey(this._hotkeyName);
         Main.keybindingManager.removeHotKey(this._editorHotkeyName);
         if (this._editor)
@@ -399,7 +481,9 @@ class Plotter {
     _openEditor(blank) {
         if (this._editor || this._state !== 'idle')
             return;
-        const current = this._layout;
+        const [x, y] = global.get_pointer();
+        const monitorIndex = monitorAt(x, y);
+        const current = this._layoutFor(monitorIndex);
         if (!current && !blank)
             return;
         this._hidePreview();
@@ -414,17 +498,16 @@ class Plotter {
             ? [{ label: 'Save', asNew: false }, { label: 'Save as new', asNew: true }]
             : [{ label: blank ? 'Save' : 'Save as my layout', asNew: true }];
 
-        const [x, y] = global.get_pointer();
         try {
             this._editor = new Editor.LayoutEditor({
-                monitorIndex: monitorAt(x, y),
+                monitorIndex,
                 layout: {
                     id: source.id,
                     name: isUser || blank ? source.name : `${source.name} (custom)`,
                     zones: source.zones,
                 },
                 saveModes,
-                onSave: (layout, asNew) => this._saveFromEditor(source, layout, asNew),
+                onSave: (layout, asNew) => this._saveFromEditor(source, layout, asNew, monitorIndex),
                 onClose: () => {
                     this._editor = null;
                 },
@@ -435,17 +518,17 @@ class Plotter {
         }
     }
 
-    _saveFromEditor(source, layout, asNew) {
+    _saveFromEditor(source, layout, asNew, monitorIndex) {
         const id = asNew ? this._store.uniqueId(layout.name) : source.id;
         try {
             this._store.saveUserLayout({ id, name: layout.name, zones: layout.zones });
         } catch (e) {
             return e.message;
         }
-        this.settings.setValue('layout', id);
+        this._setLayoutFor(monitorIndex, id);
         // Show the saved layout once the editor has closed.
         GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
-            this._showPreview();
+            this._showPreview(monitorIndex);
             return GLib.SOURCE_REMOVE;
         });
         return null;
@@ -453,8 +536,59 @@ class Plotter {
 
     // ---- layouts ----
 
-    get _layout() {
+    // Muffin only offers connector -> index, so probe the usual connector
+    // names to build index -> connector.
+    _refreshConnectors() {
+        this._connectors.clear();
+        const mm = Meta.MonitorManager.get();
+        const prefixes = ['DP', 'HDMI', 'HDMI-A', 'eDP', 'DVI-D', 'DVI-I', 'VGA', 'DisplayPort', 'LVDS', 'Virtual', 'None'];
+        for (const prefix of prefixes) {
+            for (let n = 0; n <= 9; n++) {
+                for (const name of [`${prefix}-${n}`, `${prefix}${n}`]) {
+                    const index = mm.get_monitor_for_connector(name);
+                    if (index >= 0 && !this._connectors.has(index))
+                        this._connectors.set(index, name);
+                }
+            }
+        }
+    }
+
+    _monitorKey(monitorIndex) {
+        return this._connectors.get(monitorIndex) || `monitor-${monitorIndex}`;
+    }
+
+    _layoutFor(monitorIndex) {
+        if (monitorIndex !== Main.layoutManager.primaryIndex) {
+            const id = (this.monitorLayouts || {})[this._monitorKey(monitorIndex)];
+            if (id && this._store.layouts.some(l => l.id === id))
+                return this._store.get(id);
+        }
         return this._store.get(this.layoutId);
+    }
+
+    _setLayoutFor(monitorIndex, id) {
+        if (monitorIndex === Main.layoutManager.primaryIndex) {
+            this.settings.setValue('layout', id);
+        } else {
+            const map = Object.assign({}, this.monitorLayouts || {});
+            delete map.save;   // helper the settings system attaches to objects
+            map[this._monitorKey(monitorIndex)] = id;
+            this.settings.setValue('monitor-layouts', map);
+        }
+    }
+
+    _onMonitorsChanged() {
+        this._refreshConnectors();
+        // Anything showing was laid out for the old monitor setup.
+        if (this._state === 'ours')
+            this._finishDrag(false);
+        else if (this._state === 'muffin')
+            this._resetDrag();
+        this._hidePreview();
+        if (this._editor) {
+            this._editor.close();
+            Main.notify('Plotter', 'The monitor setup changed, so the layout editor was closed without saving.');
+        }
     }
 
     _onLayoutsChanged() {
@@ -477,25 +611,42 @@ class Plotter {
             () => this._openEditor(false));
     }
 
+    // Switch the layout of the monitor under the pointer.
     _cycleLayout() {
         const list = this._store.layouts;
         if (!list.length)
             return;
-        const i = list.findIndex(l => l.id === this.layoutId);
-        // setValue() doesn't fire the bind callback, so show the preview here.
-        this.settings.setValue('layout', list[(i + 1) % list.length].id);
-        this._showPreview();
-    }
-
-    _showPreview() {
-        this._hidePreview();
-        const layout = this._layout;
-        if (!layout || this._window || this._editor)
-            return;
         const [x, y] = global.get_pointer();
         const monitorIndex = monitorAt(x, y);
+        const current = this._layoutFor(monitorIndex);
+        const i = list.findIndex(l => current && l.id === current.id);
+        // setValue() doesn't fire the bind callback, so show the preview here.
+        this._setLayoutFor(monitorIndex, list[(i + 1) % list.length].id);
+        this._showPreview(monitorIndex);
+    }
+
+    _overlayOptions(extra = {}) {
+        return Object.assign({
+            showNumbers: this.showNumbers,
+            zoneColor: parseColor(this.zoneColor, [40, 44, 52, 0.35]),
+            highlightColor: parseColor(this.highlightColor, [53, 132, 228, 0.4]),
+        }, extra);
+    }
+
+    _showPreview(monitorIndex) {
+        this._hidePreview();
+        if (monitorIndex === undefined) {
+            const [x, y] = global.get_pointer();
+            monitorIndex = monitorAt(x, y);
+        }
+        const layout = this._layoutFor(monitorIndex);
+        if (!layout || this._window || this._editor)
+            return;
+        const title = Main.layoutManager.monitors.length > 1
+            ? `${layout.name}\n${this._monitorKey(monitorIndex)}`
+            : layout.name;
         this._preview = new ZoneOverlay(computeZones(layout, monitorIndex, this.gap),
-            monitorIndex, { showNumbers: this.showNumbers, title: layout.name });
+            monitorIndex, this._overlayOptions({ title }));
         this._previewId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, PREVIEW_MS, () => {
             this._previewId = 0;
             this._hidePreview();
@@ -573,8 +724,9 @@ class Plotter {
             return;
         }
 
+        const ctrl = (mods & Clutter.ModifierType.CONTROL_MASK) !== 0;
         this._window.move_frame(true, x - this._offsetX, y - this._offsetY);
-        this._updateOverlay(x, y, shift);
+        this._updateOverlay(x, y, shift, ctrl);
     }
 
     _takeOver(x, y) {
@@ -636,13 +788,12 @@ class Plotter {
             return;
         const window = this._window;
         const shift = this._isShiftHeld();
-        const overlay = this._overlay;
-        const zone = overlay && overlay.activeIndex >= 0 ? overlay.zones[overlay.activeIndex] : null;
+        const target = this._overlay ? this._overlay.targetRect : null;
 
         this._resetDrag();
 
-        if (snap && shift && zone)
-            this._snap(window, zone);
+        if (snap && shift && target)
+            this._snap(window, target);
     }
 
     _resetDrag() {
@@ -673,26 +824,41 @@ class Plotter {
         return (mods & Clutter.ModifierType.SHIFT_MASK) !== 0;
     }
 
-    _updateOverlay(x, y, shift) {
-        const layout = this._layout;
+    // Shift shows the zones; adding Ctrl spans from the zone where Ctrl was
+    // first pressed to the zone under the pointer.
+    _updateOverlay(x, y, shift, ctrl) {
+        const monitorIndex = monitorAt(x, y);
+        const layout = this._layoutFor(monitorIndex);
         if (!layout || !shift) {
             this._destroyOverlay();
             return;
         }
 
-        const monitorIndex = monitorAt(x, y);
         if (!this._overlay || this._overlay.monitorIndex !== monitorIndex) {
             this._destroyOverlay();
             this._overlay = new ZoneOverlay(computeZones(layout, monitorIndex, this.gap),
-                monitorIndex, { showNumbers: this.showNumbers });
+                monitorIndex, this._overlayOptions());
             // Keep the invisible grab actor on top so it still gets events.
             if (this._grabActor)
                 Main.uiGroup.set_child_above_sibling(this._grabActor, null);
         }
-        this._overlay.setActive(this._overlay.zoneIndexAt(x, y));
+        const current = this._overlay.zoneIndexAt(x, y);
+        if (current < 0) {
+            this._overlay.setActive([]);
+            return;
+        }
+        if (!ctrl) {
+            this._spanAnchor = -1;
+            this._overlay.setActive([current]);
+            return;
+        }
+        if (this._spanAnchor < 0)
+            this._spanAnchor = current;
+        this._overlay.setActive(spanZones(this._overlay.zones, this._spanAnchor, current).indices);
     }
 
     _destroyOverlay() {
+        this._spanAnchor = -1;
         if (this._overlay) {
             this._overlay.destroy();
             this._overlay = null;

@@ -9,8 +9,12 @@
         "options": {
             "Priority grid (25 / 50 / 25)": "priority-grid"
         },
-        "description": "Active layout",
-        "tooltip": "Hold Shift while dragging a window to snap it into one of this layout's zones."
+        "description": "Layout",
+        "tooltip": "Used on the primary monitor, and on other monitors until you give them their own: press the switch hotkey or open the editor with the mouse on that monitor."
+    },
+    "monitor-layouts": {
+        "type": "generic",
+        "default": {}
     },
     "cycle-hotkey": {
         "type": "keybinding",
@@ -43,6 +47,16 @@
     "appearance-section": {
         "type": "section",
         "description": "Appearance"
+    },
+    "zone-color": {
+        "type": "colorchooser",
+        "default": "rgba(40,44,52,0.35)",
+        "description": "Zone colour"
+    },
+    "highlight-color": {
+        "type": "colorchooser",
+        "default": "rgba(53,132,228,0.40)",
+        "description": "Highlighted zone colour"
     },
     "gap": {
         "type": "spinbutton",
