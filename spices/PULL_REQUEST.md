@@ -9,7 +9,7 @@ active layout appear on that monitor; dropping snaps the window into the highlig
 - Restores a window's original size when it is dragged out of a zone
 - Visual layout editor (split, resize, merge, delete zones), plus 9 templates
 - Per-monitor layouts, keyed by connector name
-- Settings for layout, hotkeys, colours, gap, spanning distance and size restore
+- Settings for layout, hotkeys, colours, horizontal and vertical gaps, spanning distance and size restore
 - All user-facing strings are translatable (po/plotter@fscopel.pot included)
 
 ### Notes for reviewers

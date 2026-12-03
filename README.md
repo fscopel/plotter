@@ -20,7 +20,7 @@ FancyZones-style window zones for the Cinnamon desktop.
 While Shift is held, Plotter moves the window itself instead of Cinnamon's window manager.
 Muffin has a hard-coded "Shift = snap to edges" rule during moves that would otherwise
 fight with the zones, and this also keeps Cinnamon's edge tiling out of the way.
-- Pick a layout, the gap size, zone numbers and the hotkey in
+- Pick a layout, the gaps, zone numbers and the hotkey in
   *System Settings → Extensions → Plotter*.
 
 ## Multiple monitors
@@ -31,7 +31,7 @@ rearranging screens. If monitors are plugged in or removed mid-drag or while edi
 ends the drag in place or closes the editor without saving.
 
 ## Appearance
-Zone and highlight colours (with transparency), the gap between zones and zone numbers are in
+Zone and highlight colours (with transparency), the horizontal and vertical gaps around and between zones, and zone numbers are in
 *System Settings → Extensions → Plotter*.
 
 ## Layout editor
